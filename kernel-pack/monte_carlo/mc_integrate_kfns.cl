@@ -11,14 +11,14 @@ __kernel void mc_integrate_1(
 
 	unsigned int sample_idx = get_global_id(0);
 	unsigned int state_idx = get_global_id(1);
-	unsigned int flat_idx = sample_idx*@@states_dim@@ + state_idx;
+	unsigned int local_sample = sample_idx - get_global_offset(0);
+	unsigned int flat_idx = local_sample * @@states_dim@@ + state_idx;
 
-	__global float *current_sample_ptr;
-	current_sample_ptr = final_state + sample_idx*@@states_dim@@;
+	__global float *current_sample_ptr = final_state + local_sample * @@states_dim@@;
+	__global float *current_input_ptr = input + local_sample * @@states_dim@@;
 
-	//current_sample_ptr = final_state; 
-	k0[flat_idx] = dynamics_element_global(current_sample_ptr, input, *t, state_idx);
-	tmp[flat_idx] = final_state[flat_idx] + RK4_H / 2.0*k0[flat_idx];
+	k0[flat_idx] = dynamics_element_global(current_sample_ptr, current_input_ptr, *t, state_idx);
+	tmp[flat_idx] = final_state[flat_idx] + RK4_H / 2.0f * k0[flat_idx];
 }
 
 __kernel void mc_integrate_2( 
@@ -34,14 +34,14 @@ __kernel void mc_integrate_2(
 
 	unsigned int sample_idx = get_global_id(0);
 	unsigned int state_idx = get_global_id(1);
-	unsigned int flat_idx = sample_idx*@@states_dim@@ + state_idx;
+	unsigned int local_sample = sample_idx - get_global_offset(0);
+	unsigned int flat_idx = local_sample * @@states_dim@@ + state_idx;
 
-    __global float *current_sample_ptr;
-    current_sample_ptr = tmp + sample_idx*@@states_dim@@;
+	__global float *current_sample_ptr = tmp + local_sample * @@states_dim@@;
+	__global float *current_input_ptr = input + local_sample * @@states_dim@@;
 
-    //current_sample_ptr = tmp;
-    k1[flat_idx] = dynamics_element_global(current_sample_ptr, input, *t + 0.5*step_size, state_idx);
-    tmp[flat_idx] = final_state[flat_idx] + RK4_H / 2.0*k1[flat_idx];
+	k1[flat_idx] = dynamics_element_global(current_sample_ptr, current_input_ptr, *t + 0.5f * step_size, state_idx);
+	initial_state[flat_idx] = final_state[flat_idx] + RK4_H / 2.0f * k1[flat_idx];
 }
 
 __kernel void mc_integrate_3( 
@@ -57,14 +57,14 @@ __kernel void mc_integrate_3(
 
 	unsigned int sample_idx = get_global_id(0);
 	unsigned int state_idx = get_global_id(1);
-	unsigned int flat_idx = sample_idx*@@states_dim@@ + state_idx;
+	unsigned int local_sample = sample_idx - get_global_offset(0);
+	unsigned int flat_idx = local_sample * @@states_dim@@ + state_idx;
 
-    __global float *current_sample_ptr;
-    current_sample_ptr = tmp + sample_idx*@@states_dim@@;
+	__global float *current_sample_ptr = initial_state + local_sample * @@states_dim@@;
+	__global float *current_input_ptr = input + local_sample * @@states_dim@@;
 
-    //current_sample_ptr = tmp;
-    k2[flat_idx] = dynamics_element_global(current_sample_ptr, input, *t + 0.5*step_size, state_idx);
-    tmp[flat_idx] = final_state[flat_idx] + RK4_H * k2[flat_idx];
+	k2[flat_idx] = dynamics_element_global(current_sample_ptr, current_input_ptr, *t + 0.5f * step_size, state_idx);
+	tmp[flat_idx] = final_state[flat_idx] + RK4_H * k2[flat_idx];
 }
 
 __kernel void mc_integrate_4( 
@@ -80,15 +80,15 @@ __kernel void mc_integrate_4(
 
 	unsigned int sample_idx = get_global_id(0);
 	unsigned int state_idx = get_global_id(1);
-	unsigned int flat_idx = sample_idx*@@states_dim@@ + state_idx;
+	unsigned int local_sample = sample_idx - get_global_offset(0);
+	unsigned int flat_idx = local_sample * @@states_dim@@ + state_idx;
 
-    __global float *current_sample_ptr;
-    current_sample_ptr = tmp + sample_idx*@@states_dim@@;
+	__global float *current_sample_ptr = tmp + local_sample * @@states_dim@@;
+	__global float *current_input_ptr = input + local_sample * @@states_dim@@;
 
-    //current_sample_ptr = tmp;
-    k3[flat_idx] = dynamics_element_global(current_sample_ptr, input, *t +  step_size, state_idx);
-    final_state[flat_idx] = final_state[flat_idx] + (RK4_H / 6.0)*(k0[flat_idx] + 2.0*k1[flat_idx] + 2.0*k2[flat_idx] + k3[flat_idx]);
+	k3[flat_idx] = dynamics_element_global(current_sample_ptr, current_input_ptr, *t + step_size, state_idx);
+	final_state[flat_idx] = final_state[flat_idx] + (RK4_H / 6.0f) * (k0[flat_idx] + 2.0f * k1[flat_idx] + 2.0f * k2[flat_idx] + k3[flat_idx]);
 
-	if (flat_idx == 0)
+	if (sample_idx == 0 && state_idx == 0)
 		*t += RK4_H;
 }

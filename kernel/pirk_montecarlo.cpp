@@ -121,75 +121,53 @@ void pirk::configureParallelProgramMonteCarlo(pfacesParallelProgram& parallelPro
 
   cl::NDRange ndUniversalOffsetStateDim = cl::NullRange;
 
-  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_initialize;
-  jobsPerDev_mc_initialize = parallelAdvisor.distributeJob(
-    *this,
-    0,                       /* function index */
-    ndProcessRangeStateDim,  /* process range */
-    ndProcessOffsetStateDim, /* process offset */
-    parallelProgram
-      .m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-    parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-    true,
-    false,
-    false /* some additional flags */
-  );
+  bool multiple_devices = parallelProgram.countTargetDevices() > 1;
 
-  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_1;
-  jobsPerDev_mc_integrate_1 = parallelAdvisor.distributeJob(
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> baseJobs = parallelAdvisor.distributeJob(
     *this,
-    1,                       /* function index */
-    ndProcessRangeStateDim,  /* process range */
-    ndProcessOffsetStateDim, /* process offset */
-    parallelProgram
-      .m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-    parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
+    1, /* reference compute kernel: mc_integrate_1 */
+    ndProcessRangeStateDim,
+    ndProcessOffsetStateDim,
+    parallelProgram.m_isFixedJobDistribution,
+    parallelProgram.m_fixedJobDistribution,
     true,
     false,
-    false /* some additional flags */
-  );
+    false);
 
-  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_2;
-  jobsPerDev_mc_integrate_2 = parallelAdvisor.distributeJob(
-    *this,
-    2,                       /* function index */
-    ndProcessRangeStateDim,  /* process range */
-    ndProcessOffsetStateDim, /* process offset */
-    parallelProgram
-      .m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-    parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-    true,
-    false,
-    false /* some additional flags */
-  );
+  auto cloneJobsForFunc = [&](size_t funcIdx) {
+    std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> out;
+    const auto& kfunc = getKernelFunction(funcIdx);
+    const auto& kargs = kfunc.getArguments();
+    for (const auto& bj : baseJobs) {
+      auto job = std::make_shared<pfacesDeviceExecuteJob>(bj->getDevice());
+      job->setKernelFunctionIdx((int)funcIdx, kfunc.countArguments());
+      size_t xOff = std::numeric_limits<size_t>::max();
+      size_t xEnd = 0;
+      for (const auto& t : bj->getTasks()) {
+        job->addTask(t);
+        xOff = std::min(xOff, t->ndRangeOffset[0]);
+        xEnd = std::max(xEnd, t->ndRangeOffset[0] + t->ndRangeGlobal[0]);
+      }
+      size_t xCnt = (xEnd > xOff) ? (xEnd - xOff) : 0;
+      if (multiple_devices) {
+        for (size_t a = 0; a < kfunc.countArguments(); a++) {
+          if (kargs.m_requiresSubBuffering[a]) {
+            size_t sampleBytes = kargs.m_baseTypeSize[a] * states_dim;
+            job->setSubBufferBase(a, xOff * sampleBytes);
+            job->setSubBufferSize(a, xCnt * sampleBytes);
+          }
+        }
+      }
+      out.push_back(job);
+    }
+    return out;
+  };
 
-  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_3;
-  jobsPerDev_mc_integrate_3 = parallelAdvisor.distributeJob(
-    *this,
-    3,                       /* function index */
-    ndProcessRangeStateDim,  /* process range */
-    ndProcessOffsetStateDim, /* process offset */
-    parallelProgram
-      .m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-    parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-    true,
-    false,
-    false /* some additional flags */
-  );
-
-  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_4;
-  jobsPerDev_mc_integrate_4 = parallelAdvisor.distributeJob(
-    *this,
-    4,                       /* function index */
-    ndProcessRangeStateDim,  /* process range */
-    ndProcessOffsetStateDim, /* process offset */
-    parallelProgram
-      .m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-    parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-    true,
-    false,
-    false /* some additional flags */
-  );
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_initialize = cloneJobsForFunc(0);
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_1 = cloneJobsForFunc(1);
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_2 = cloneJobsForFunc(2);
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_3 = cloneJobsForFunc(3);
+  std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_4 = cloneJobsForFunc(4);
 
   parallelAdvisor.printTaskSchedulingReport(
     parallelProgram.getMachine(),
@@ -308,8 +286,6 @@ void pirk::configureParallelProgramMonteCarlo(pfacesParallelProgram& parallelPro
 
   size_t rk4_nint = 5;
   size_t total_steps = nsteps * rk4_nint;
-
-  int multiple_devices = parallelProgram.countTargetDevices() > 1;
 
   for (size_t w = 0; w < total_steps; w++) {
 

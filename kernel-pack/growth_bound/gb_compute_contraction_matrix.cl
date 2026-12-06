@@ -7,6 +7,7 @@ void gb_compute_contraction_matrix(
 
 	// i is row_idx
 	unsigned int i = get_global_id(0);
+	unsigned int li = i - get_global_offset(0);
 	unsigned int nonzero_count = 0;
 	float c;
 
@@ -17,8 +18,8 @@ void gb_compute_contraction_matrix(
 
 	do{
 		c = getNextNonZeroGrouthBoundValue(i, last_j, &done, &new_j);
-		cidxs[i * @@row_max@@ + nonzero_count] = new_j;
-		cvals[i * @@row_max@@ + nonzero_count] = c;
+		cidxs[li * @@row_max@@ + nonzero_count] = new_j;
+		cvals[li * @@row_max@@ + nonzero_count] = c;
 		nonzero_count++;		
 		last_j = new_j;
 	}while(done == 0);
@@ -27,8 +28,8 @@ void gb_compute_contraction_matrix(
 		c = growth_bound_matrix(i, col_idx);
        
 		if(c != 0) {
-			cidxs[i * @@row_max@@ + nonzero_count] = col_idx;
-			cvals[i * @@row_max@@ + nonzero_count] = c;
+			cidxs[li * @@row_max@@ + nonzero_count] = col_idx;
+			cvals[li * @@row_max@@ + nonzero_count] = c;
 			nonzero_count++;
 		}
 	}
@@ -37,6 +38,6 @@ void gb_compute_contraction_matrix(
 	if(nonzero_count > @@row_max@@)
 		printf("Error: row_max=%d is not sufficient ! nonzero_count reached %d.\n", @@row_max@@, nonzero_count);
 
-	ncel[i] = nonzero_count;
+	ncel[li] = nonzero_count;
 }
 #endif

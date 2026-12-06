@@ -83,8 +83,46 @@ namespace pirk{
 
 	/* providing implementation of the virtual method: configureTuneParallelProgram*/
 	void pirk::configureTuneParallelProgram(pfacesParallelProgram& tuneParallelProgram, size_t targetFunctionIdx) {
-		(void)tuneParallelProgram;
-		(void)targetFunctionIdx;
+		const auto& thisMachine = tuneParallelProgram.getMachine();
+		const auto& targetDevices = tuneParallelProgram.getTargetDevicesIndicies();
+		const cl::Device& dev = tuneParallelProgram.getTargetDevices()[0];
+
+		cl::NDRange ndRange;
+		if (method_choice == 1) {
+			ndRange = cl::NDRange(states_dim, 1U, 1U);
+		} else if (method_choice == 2) {
+			ndRange = cl::NDRange(2U * states_dim, 1U, 1U);
+		} else if (method_choice == 3) {
+			ndRange = cl::NDRange(nsamples, states_dim, 1U);
+		} else {
+			ndRange = cl::NDRange(states_dim, 1U, 1U);
+		}
+		const cl::NDRange ndOffset(0U, 0U, 0U);
+		const size_t vol = ndRange[0] * ndRange[1];
+
+		allocateMemory(tuneParallelProgram.m_dataPool, thisMachine, targetDevices, vol, true);
+
+		auto writeAll = std::make_shared<pfacesDeviceWriteJob>(dev);
+		writeAll->setKernelFunctionIdx(0, getKernelFunction(0).countArguments());
+		tuneParallelProgram.addNetInstruction()->setAsWriteAllDeviceData(writeAll);
+
+		const size_t numArgs = getKernelFunction(targetFunctionIdx).countArguments();
+		auto tuneJob = std::make_shared<pfacesDeviceExecuteJob>(dev);
+		tuneJob->setKernelFunctionIdx(static_cast<int>(targetFunctionIdx), numArgs);
+		tuneJob->addTask(std::make_shared<pfacesDeviceExecuteTask>(ndOffset, ndRange, cl::NullRange));
+		tuneParallelProgram.addNetInstruction()->setAsDeviceExecute(tuneJob);
+		tuneParallelProgram.addNetInstruction()->setAsBlockingSyncPoint();
+
+		tuneParallelProgram.m_Universal_globalNDRange = ndRange;
+		tuneParallelProgram.m_Universal_offsetNDRange = ndOffset;
+		tuneParallelProgram.m_Process_globalNDRange = ndRange;
+		tuneParallelProgram.m_Process_offsetNDRange = ndOffset;
+		tuneParallelProgram.m_isInitialized = true;
+
+		std::string CFG_DIR = pfacesFileIO::getFileDirectoryPath(m_spCfg->getConfigFilePath());
+		if (CFG_DIR.empty())
+			CFG_DIR = std::string(".") + std::string(PFACES_PATH_SPLITTER);
+		tuneParallelProgram.m_oclOptions += std::string(" -I") + CFG_DIR + std::string(" -cl-opt-disable");
 	}
 }
 

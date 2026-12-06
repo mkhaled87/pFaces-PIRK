@@ -221,133 +221,65 @@ namespace pirk{
 
 		cl::NDRange ndUniversalOffsetStateDim = cl::NullRange;
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_initialize_center;
-		jobsPerDev_gb_initialize_center = parallelAdvisor.distributeJob(
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> baseJobs = parallelAdvisor.distributeJob(
 				*this,
-				0, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
+				1, /* reference compute kernel: gb_integrate_center_1 */
+				ndProcessRangeStateDim,
+				ndProcessOffsetStateDim,
+				parallelProgram.m_isFixedJobDistribution,
+				parallelProgram.m_fixedJobDistribution,
+				true, false, false
 		);
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_1;
-		jobsPerDev_gb_integrate_center_1 = parallelAdvisor.distributeJob(
-				*this,
-				1, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
+		auto cloneJobsForFunc = [&](size_t funcIdx) {
+			std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> out;
+			const auto& kfunc = getKernelFunction(funcIdx);
+			const auto& kargs = kfunc.getArguments();
+			for (const auto& bj : baseJobs) {
+				auto job = std::make_shared<pfacesDeviceExecuteJob>(bj->getDevice());
+				job->setKernelFunctionIdx((int)funcIdx, kfunc.countArguments());
+				size_t xOff = std::numeric_limits<size_t>::max();
+				size_t xEnd = 0;
+				for (const auto& t : bj->getTasks()) {
+					job->addTask(t);
+					xOff = std::min(xOff, t->ndRangeOffset[0]);
+					xEnd = std::max(xEnd, t->ndRangeOffset[0] + t->ndRangeGlobal[0]);
+				}
+				size_t xCnt = (xEnd > xOff) ? (xEnd - xOff) : 0;
+				if (multiple_devices) {
+					for (size_t a = 0; a < kfunc.countArguments(); a++) {
+						if (kargs.m_requiresSubBuffering[a]) {
+							size_t elemBytes = kargs.m_baseTypeSize[a];
+							job->setSubBufferBase(a, xOff * elemBytes);
+							job->setSubBufferSize(a, xCnt * elemBytes);
+						}
+					}
+				}
+				out.push_back(job);
+			}
+			return out;
+		};
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_2;
-		jobsPerDev_gb_integrate_center_2 = parallelAdvisor.distributeJob(
-				*this,
-				2, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_3;
-		jobsPerDev_gb_integrate_center_3 = parallelAdvisor.distributeJob(
-				*this,
-				3, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_4;
-		jobsPerDev_gb_integrate_center_4 = parallelAdvisor.distributeJob(
-				*this,
-				4, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_initialize_radius;
-		jobsPerDev_gb_initialize_radius = parallelAdvisor.distributeJob(
-				*this,
-				5, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_initialize_center = cloneJobsForFunc(0);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_1 = cloneJobsForFunc(1);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_2 = cloneJobsForFunc(2);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_3 = cloneJobsForFunc(3);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_center_4 = cloneJobsForFunc(4);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_initialize_radius = cloneJobsForFunc(5);
 
 		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_compute_contraction_matrix;
 		int shift = 0;
 		if (!mem_efficient) {
-			jobsPerDev_gb_compute_contraction_matrix = parallelAdvisor.distributeJob(
-				*this,
-				6, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-			);
+			jobsPerDev_gb_compute_contraction_matrix = cloneJobsForFunc(6);
 		}
 		else {
 			shift = -1;
 		}
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_1;
-		jobsPerDev_gb_integrate_radius_1 = parallelAdvisor.distributeJob(
-				*this,
-				7 + shift, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_2;
-		jobsPerDev_gb_integrate_radius_2 = parallelAdvisor.distributeJob(
-				*this,
-				8 + shift, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_3;
-		jobsPerDev_gb_integrate_radius_3 = parallelAdvisor.distributeJob(
-				*this,
-				9 + shift, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_4;
-		jobsPerDev_gb_integrate_radius_4 = parallelAdvisor.distributeJob(
-				*this,
-				10 + shift, /* function index */
-				ndProcessRangeStateDim, /* process range */
-				ndProcessOffsetStateDim,  /* process offset */
-				parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-				parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-				true, false, false  /* some additional flags */
-		);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_1 = cloneJobsForFunc(7 + shift);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_2 = cloneJobsForFunc(8 + shift);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_3 = cloneJobsForFunc(9 + shift);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_gb_integrate_radius_4 = cloneJobsForFunc(10 + shift);
 
 
 		// print the task-scheduling report
@@ -428,89 +360,8 @@ namespace pirk{
 		// ---------------------------------------------------------
 		// SUB-BUFFERS
 		// ---------------------------------------------------------
-		if (multiple_devices) {
-			SubBufers_GB_0_initialize_center_0_initial_state	= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 0, memReport.bufferFinalSize[0], 1);
-			SubBufers_GB_0_initialize_center_1_final_state		= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 1, memReport.bufferFinalSize[1], 1);
-			SubBufers_GB_0_initialize_center_2_input			= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 2, memReport.bufferFinalSize[2], 1);
-			SubBufers_GB_0_initialize_center_3_k0				= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 3, memReport.bufferFinalSize[3], 1);
-			SubBufers_GB_0_initialize_center_4_k1				= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 4, memReport.bufferFinalSize[4], 1);
-			SubBufers_GB_0_initialize_center_5_k2				= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 5, memReport.bufferFinalSize[5], 1);
-			SubBufers_GB_0_initialize_center_6_k3				= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 6, memReport.bufferFinalSize[6], 1);
-			SubBufers_GB_0_initialize_center_7_tmp				= getSubBuffers(jobsPerDev_gb_initialize_center, 0, 7, memReport.bufferFinalSize[7], 1);
-			SubBufers_GB_5_initialize_radius_1_final_state		= getSubBuffers(jobsPerDev_gb_initialize_radius, 5, 1, memReport.bufferFinalSize[9], 1);
-			if (!mem_efficient) {
-				SubBufers_GB_6_compute_contraction_matrix_0_cidxs = getSubBuffers(jobsPerDev_gb_compute_contraction_matrix, 6, 0, memReport.bufferFinalSize[10], 1);
-				SubBufers_GB_6_compute_contraction_matrix_1_cvals = getSubBuffers(jobsPerDev_gb_compute_contraction_matrix, 6, 1, memReport.bufferFinalSize[11], 1);
-				SubBufers_GB_6_compute_contraction_matrix_2_ncel = getSubBuffers(jobsPerDev_gb_compute_contraction_matrix, 6, 2, memReport.bufferFinalSize[12], 1);
-			}
-
-			// printing the sub-buffering report
-			if (!mem_efficient) {
-				parallelAdvisor.printSubBufferingReport(
-					{ "gb_initialize_center",	"gb_integrate_center_1",	"gb_integrate_center_2",	"gb_integrate_center_3",	"gb_integrate_center_4",
-					  "gb_initialize_radius",	"gb_compute_contraction_matrix",	"gb_integrate_radius_1",	"gb_integrate_radius_2",
-					  "gb_integrate_radius_3",	"gb_integrate_radius_4" },
-
-					{ 0,					0,						0,						0,						0,
-						0,					0,						0,						5,
-						6,					6,						6 },
-
-					{ 0,					1,						2,						3,						4,
-						5,					6,						7,						1,
-						0,					1,						2 },
-
-					{ 9,					9,						9,						9,						9,
-						9,					9,						9,						9,
-						3,					3,						3 },
-
-				{
-					SubBufers_GB_0_initialize_center_0_initial_state,
-					SubBufers_GB_0_initialize_center_1_final_state,
-					SubBufers_GB_0_initialize_center_2_input,
-					SubBufers_GB_0_initialize_center_3_k0,
-					SubBufers_GB_0_initialize_center_4_k1,
-					SubBufers_GB_0_initialize_center_5_k2,
-					SubBufers_GB_0_initialize_center_6_k3,
-					SubBufers_GB_0_initialize_center_7_tmp,
-					SubBufers_GB_5_initialize_radius_1_final_state,
-					SubBufers_GB_6_compute_contraction_matrix_0_cidxs,
-					SubBufers_GB_6_compute_contraction_matrix_1_cvals,
-					SubBufers_GB_6_compute_contraction_matrix_2_ncel
-				}
-				);
-			}
-			else {
-				parallelAdvisor.printSubBufferingReport(
-					{ "gb_initialize_center",	"gb_integrate_center_1",	"gb_integrate_center_2",	"gb_integrate_center_3",	"gb_integrate_center_4",
-					  "gb_initialize_radius",	"gb_integrate_radius_1",	"gb_integrate_radius_2",	"gb_integrate_radius_3",	"gb_integrate_radius_4" },
-
-					{ 0,					0,						0,						0,						0,
-						0,					0,						0,						5},
-
-					{ 0,					1,						2,						3,						4,
-						5,					6,						7,						1},
-
-					{ 9,					9,						9,						9,						9,
-						9,					9,						9,						9},
-
-				{
-					SubBufers_GB_0_initialize_center_0_initial_state,
-					SubBufers_GB_0_initialize_center_1_final_state,
-					SubBufers_GB_0_initialize_center_2_input,
-					SubBufers_GB_0_initialize_center_3_k0,
-					SubBufers_GB_0_initialize_center_4_k1,
-					SubBufers_GB_0_initialize_center_5_k2,
-					SubBufers_GB_0_initialize_center_6_k3,
-					SubBufers_GB_0_initialize_center_7_tmp,
-					SubBufers_GB_5_initialize_radius_1_final_state
-				}
-				);
-			}
-
-		}
-		
-		if(multiple_devices)
-			throw std::runtime_error("--- stopped here ----");
+		// Per-device sub-buffers were configured above for all writable/local arguments.
+		bool discreteMultiDev = !parallelProgram.m_useHostMemory && baseJobs.size() > 1;
 
 		// ---------------------------------------------------------
 		// Creating the parallel program
@@ -555,6 +406,21 @@ namespace pirk{
 		instrHostUpdatePipe_center->setAsHostFunction(hfUpdatePipe_center, "hfUpdatePipe_center");
 		instrHostUpdatePipe_radius->setAsHostFunction(hfUpdatePipe_radius, "hfUpdatePipe_radius");
 
+		auto pushSyncBuf = [&](size_t funcIdx, size_t argIdx) {
+			if (!discreteMultiDev) return;
+			size_t nArgs = getKernelFunction(funcIdx).countArguments();
+			auto rJob = std::make_shared<pfacesDeviceReadJob>(dataAccessDevice, funcIdx, nArgs, argIdx);
+			auto rInstr = std::make_shared<pfacesInstruction>();
+			rInstr->setAsReadDeviceBuffer(rJob);
+			auto wJob = std::make_shared<pfacesDeviceWriteJob>(dataAccessDevice, funcIdx, nArgs, argIdx);
+			auto wInstr = std::make_shared<pfacesInstruction>();
+			wInstr->setAsWriteDeviceBuffer(wJob);
+			instrList.push_back(rInstr);
+			instrList.push_back(instrSyncPoint);
+			instrList.push_back(wInstr);
+			instrList.push_back(instrSyncPoint);
+		};
+
 
 		// INSTRUCTION: a start message
 		std::shared_ptr<pfacesInstruction> instrMsg_start = std::make_shared<pfacesInstruction>();
@@ -583,6 +449,8 @@ namespace pirk{
 
 		// INSTRUCTION: a sync point after initialization
 		instrList.push_back(instrSyncPoint);
+		pushSyncBuf(0, 1); /* final_state (center) */
+		pushSyncBuf(0, 2); /* input */
 
 		std::shared_ptr<pfacesInstruction> instrMsg1 = std::make_shared<pfacesInstruction>();
 		instrMsg1->setAsMessage("Performing center integration...");
@@ -602,6 +470,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(1, 7); /* tmp */
 			}
 			// INSTRUCTIONS: Perform center integration 2
 			for (size_t i = 0; i < jobsPerDev_gb_integrate_center_2.size(); i++) {
@@ -611,6 +480,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(2, 0); /* initial_state (ping-pong tmp2) */
 			}
 
 			// INSTRUCTIONS: Perform center integration 3
@@ -621,6 +491,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(3, 7); /* tmp */
 			}
 
 			// INSTRUCTIONS: Perform center integration 4
@@ -631,6 +502,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(4, 1); /* final_state (center) */
 			}
 
 			// should i record the latest center in the pipe data ?
@@ -654,12 +526,11 @@ namespace pirk{
 			tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_gb_initialize_radius[i]);
 			instrList.push_back(tmpExecuteInstr);
 		}
-
+		instrList.push_back(instrSyncPoint);
+		pushSyncBuf(5, 1); /* final_state (radius) */
+		pushSyncBuf(5, 2); /* input */
 
 		if (!mem_efficient) {
-			// INSTRUCTION: a sync point after initialization
-			instrList.push_back(instrSyncPoint);
-
 			std::shared_ptr<pfacesInstruction> instrMsgSp = std::make_shared<pfacesInstruction>();
 			instrMsgSp->setAsMessage("Computing sparse representation of contraction matrix...");
 			instrList.push_back(instrMsgSp);
@@ -669,10 +540,11 @@ namespace pirk{
 				tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_gb_compute_contraction_matrix[i]);
 				instrList.push_back(tmpExecuteInstr);
 			}
+			instrList.push_back(instrSyncPoint);
+			pushSyncBuf(6, 0); /* cidxs */
+			pushSyncBuf(6, 1); /* cvals */
+			pushSyncBuf(6, 2); /* ncel */
 		}
-
-		// INSTRUCTION: a sync point after computing the contraction matrix
-		instrList.push_back(instrSyncPoint);
 
 		std::shared_ptr<pfacesInstruction> instrMsg3 = std::make_shared<pfacesInstruction>();
 		instrMsg3->setAsMessage("Performing radius integration...");
@@ -689,6 +561,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(7 + shift, 7); /* tmp */
 			}
 
 			// INSTRUCTIONS: Perform radius integration 2
@@ -699,6 +572,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(8 + shift, 0); /* initial_state (ping-pong tmp2) */
 			}
 
 			// INSTRUCTIONS: Perform radius integration 3
@@ -709,6 +583,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(9 + shift, 7); /* tmp */
 			}
 
 			// INSTRUCTIONS: Perform radius integration 4
@@ -719,6 +594,7 @@ namespace pirk{
 			}
 			if (multiple_devices){
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(10 + shift, 1); /* final_state (radius) */
 			}
 
 			// should i record the latest radius in the pipe data ?

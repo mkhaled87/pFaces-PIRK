@@ -120,60 +120,52 @@ namespace pirk{
 
 		cl::NDRange ndUniversalOffsetStateDim = cl::NullRange;
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_initialize;
-		jobsPerDev_mc_initialize = parallelAdvisor.distributeJob(
+		bool multiple_devices = parallelProgram.countTargetDevices() > 1;
+
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> baseJobs = parallelAdvisor.distributeJob(
 			*this,
-			0, /* function index */
-			ndProcessRangeStateDim, /* process range */
-			ndProcessOffsetStateDim,  /* process offset */
-			parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-			parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-			true, false, false  /* some additional flags */
+			1, /* reference compute kernel: mc_integrate_1 */
+			ndProcessRangeStateDim,
+			ndProcessOffsetStateDim,
+			parallelProgram.m_isFixedJobDistribution,
+			parallelProgram.m_fixedJobDistribution,
+			true, false, false
 		);
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_1;
-		jobsPerDev_mc_integrate_1 = parallelAdvisor.distributeJob(
-			*this,
-			1, /* function index */
-			ndProcessRangeStateDim, /* process range */
-			ndProcessOffsetStateDim,  /* process offset */
-			parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-			parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-			true, false, false  /* some additional flags */
-		);
+		auto cloneJobsForFunc = [&](size_t funcIdx) {
+			std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> out;
+			const auto& kfunc = getKernelFunction(funcIdx);
+			const auto& kargs = kfunc.getArguments();
+			for (const auto& bj : baseJobs) {
+				auto job = std::make_shared<pfacesDeviceExecuteJob>(bj->getDevice());
+				job->setKernelFunctionIdx((int)funcIdx, kfunc.countArguments());
+				size_t xOff = std::numeric_limits<size_t>::max();
+				size_t xEnd = 0;
+				for (const auto& t : bj->getTasks()) {
+					job->addTask(t);
+					xOff = std::min(xOff, t->ndRangeOffset[0]);
+					xEnd = std::max(xEnd, t->ndRangeOffset[0] + t->ndRangeGlobal[0]);
+				}
+				size_t xCnt = (xEnd > xOff) ? (xEnd - xOff) : 0;
+				if (multiple_devices) {
+					for (size_t a = 0; a < kfunc.countArguments(); a++) {
+						if (kargs.m_requiresSubBuffering[a]) {
+							size_t elemBytes = kargs.m_baseTypeSize[a];
+							job->setSubBufferBase(a, xOff * elemBytes);
+							job->setSubBufferSize(a, xCnt * elemBytes);
+						}
+					}
+				}
+				out.push_back(job);
+			}
+			return out;
+		};
 
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_2;
-		jobsPerDev_mc_integrate_2 = parallelAdvisor.distributeJob(
-			*this,
-			2, /* function index */
-			ndProcessRangeStateDim, /* process range */
-			ndProcessOffsetStateDim,  /* process offset */
-			parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-			parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-			true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_3;
-		jobsPerDev_mc_integrate_3 = parallelAdvisor.distributeJob(
-			*this,
-			3, /* function index */
-			ndProcessRangeStateDim, /* process range */
-			ndProcessOffsetStateDim,  /* process offset */
-			parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-			parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-			true, false, false  /* some additional flags */
-		);
-
-		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_4;
-		jobsPerDev_mc_integrate_4 = parallelAdvisor.distributeJob(
-			*this,
-			4, /* function index */
-			ndProcessRangeStateDim, /* process range */
-			ndProcessOffsetStateDim,  /* process offset */
-			parallelProgram.m_isFixedJobDistribution, /* whether or not to use a fixed job distribution, or to tune automatically */
-			parallelProgram.m_fixedJobDistribution, /* the fixed distribution, if one is being used */
-			true, false, false  /* some additional flags */
-		);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_initialize = cloneJobsForFunc(0);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_1 = cloneJobsForFunc(1);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_2 = cloneJobsForFunc(2);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_3 = cloneJobsForFunc(3);
+		std::vector<std::shared_ptr<pfacesDeviceExecuteJob>> jobsPerDev_mc_integrate_4 = cloneJobsForFunc(4);
 
 		parallelAdvisor.printTaskSchedulingReport(
 			parallelProgram.getMachine(),
@@ -286,12 +278,26 @@ namespace pirk{
 		size_t report_nsamples = 500;
 		size_t rk4_nint = 5;
 		size_t total_steps = nsteps * rk4_nint;
-		int multiple_devices = parallelProgram.countTargetDevices() > 1;
+		bool discreteMultiDev = !parallelProgram.m_useHostMemory && baseJobs.size() > 1;
+
+		auto pushSyncBuf = [&](size_t funcIdx, size_t argIdx) {
+			if (!discreteMultiDev) return;
+			size_t nArgs = getKernelFunction(funcIdx).countArguments();
+			auto rJob = std::make_shared<pfacesDeviceReadJob>(dataAccessDevice, funcIdx, nArgs, argIdx);
+			auto rInstr = std::make_shared<pfacesInstruction>();
+			rInstr->setAsReadDeviceBuffer(rJob);
+			auto wJob = std::make_shared<pfacesDeviceWriteJob>(dataAccessDevice, funcIdx, nArgs, argIdx);
+			auto wInstr = std::make_shared<pfacesInstruction>();
+			wInstr->setAsWriteDeviceBuffer(wJob);
+			instrList.push_back(rInstr);
+			instrList.push_back(instrSyncPoint);
+			instrList.push_back(wInstr);
+			instrList.push_back(instrSyncPoint);
+		};
 
 		for (size_t sample_idx = 0; sample_idx < nsamples; sample_idx++) {
 
-
-			// INSTRUCTIONS: initializing for center integration
+			// INSTRUCTIONS: initializing for integration
 			for (size_t i = 0; i < jobsPerDev_mc_initialize.size(); i++) {
 				std::shared_ptr<pfacesInstruction> tmpExecuteInstr = std::make_shared<pfacesInstruction>();
 				tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_mc_initialize[i]);
@@ -301,11 +307,13 @@ namespace pirk{
 			// INSTRUCTION: a sync point after initialization
 			if (multiple_devices) {
 				instrList.push_back(instrSyncPoint);
+				pushSyncBuf(0, 1); /* final_state */
+				pushSyncBuf(0, 2); /* input */
 			}
 
 			for (size_t w = 0; w < total_steps; w++) {
 
-				// INSTRUCTIONS: Perform center integration
+				// INSTRUCTIONS: Perform integration 1
 				for (size_t i = 0; i < jobsPerDev_mc_integrate_1.size(); i++) {
 					std::shared_ptr<pfacesInstruction> tmpExecuteInstr = std::make_shared<pfacesInstruction>();
 					tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_mc_integrate_1[i]);
@@ -313,8 +321,9 @@ namespace pirk{
 				}
 				if (multiple_devices) {
 					instrList.push_back(instrSyncPoint);
+					pushSyncBuf(1, 6); /* tmp */
 				}
-				// INSTRUCTIONS: Perform center integration
+				// INSTRUCTIONS: Perform integration 2
 				for (size_t i = 0; i < jobsPerDev_mc_integrate_2.size(); i++) {
 					std::shared_ptr<pfacesInstruction> tmpExecuteInstr = std::make_shared<pfacesInstruction>();
 					tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_mc_integrate_2[i]);
@@ -322,9 +331,10 @@ namespace pirk{
 				}
 				if (multiple_devices) {
 					instrList.push_back(instrSyncPoint);
+					pushSyncBuf(2, 5); /* k3 (ping-pong tmp2) */
 				}
 
-				// INSTRUCTIONS: Perform center integration
+				// INSTRUCTIONS: Perform integration 3
 				for (size_t i = 0; i < jobsPerDev_mc_integrate_3.size(); i++) {
 					std::shared_ptr<pfacesInstruction> tmpExecuteInstr = std::make_shared<pfacesInstruction>();
 					tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_mc_integrate_3[i]);
@@ -332,9 +342,10 @@ namespace pirk{
 				}
 				if (multiple_devices) {
 					instrList.push_back(instrSyncPoint);
+					pushSyncBuf(3, 6); /* tmp */
 				}
 
-				// INSTRUCTIONS: Perform center integration
+				// INSTRUCTIONS: Perform integration 4
 				for (size_t i = 0; i < jobsPerDev_mc_integrate_4.size(); i++) {
 					std::shared_ptr<pfacesInstruction> tmpExecuteInstr = std::make_shared<pfacesInstruction>();
 					tmpExecuteInstr->setAsDeviceExecute(jobsPerDev_mc_integrate_4[i]);
@@ -342,6 +353,7 @@ namespace pirk{
 				}
 				if (multiple_devices) {
 					instrList.push_back(instrSyncPoint);
+					pushSyncBuf(4, 0); /* final_state */
 				}
 
 			}
